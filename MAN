@@ -1,0 +1,204 @@
+local lastNuke
+
+local function tpToAvailableNuke()
+    local player = game:GetService("Players").LocalPlayer
+    local char = player.Character or player.CharacterAdded:Wait()
+    local hrp = char:WaitForChild("HumanoidRootPart")
+
+    for _, base in ipairs(workspace.Bases:GetChildren()) do
+        if base:GetAttribute("OwnerUserId") == player.UserId then
+            local nukes = base:FindFirstChild("Nukes")
+
+            if nukes then
+                for _, nuke in ipairs(nukes:GetChildren()) do
+                    if nuke:IsA("Model")
+                    and nuke ~= lastNuke
+                    and not nuke:FindFirstChild("CooldownBillboardLocal") then
+
+                        lastNuke = nuke
+
+                        local nukeCFrame = nuke:GetPivot()
+
+                        hrp.CFrame = CFrame.new(
+                            nukeCFrame.Position + Vector3.new(0, 1, -2),
+                            nukeCFrame.Position
+                        )
+                        return
+                    end
+                end
+            end
+        end
+    end
+    lastNuke = nil
+end
+
+tpToAvailableNuke()
+task.wait(1)
+
+local Players = game:GetService("Players")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local RE = ReplicatedStorage.Packages.Remotes.Networking["RE/Launch/LaunchConfirm"]
+
+local extractedFloorCFrame
+
+do
+	local player = game:GetService("Players").LocalPlayer
+
+	for _, base in ipairs(workspace.Bases:GetChildren()) do
+		if base:GetAttribute("OwnerUserId") == player.UserId then
+			extractedFloorCFrame = base.Floor.CFrame
+			break
+		end
+	end
+end
+
+local DropRE = game:GetService("ReplicatedStorage").Packages.Remotes.Networking["RE/Pickup/Drop"]
+local serverHop
+
+local function fireModel(model)
+	RE:FireServer(model:GetPivot().Position)
+    task.wait(.1)
+end
+
+local function findAdmiral()
+    for _, model in ipairs(workspace:GetChildren()) do
+        local id = model.Name:match("^ClaimableCommander_(%d+)$")
+
+        if id then
+            local ui = playerGui:FindFirstChild("ClaimableUI_" .. id)
+            local title = ui and ui:FindFirstChild("Title")
+
+            if title and _G.TARGET_COMMANDERS[title.Text] then
+                return model
+            end
+        end
+    end
+end
+
+local VISITED_FILE = "VisitedServers.json"
+local MAX_VISITED_SERVERS = 500
+
+local function loadVisitedServers()
+	if not isfile(VISITED_FILE) then
+		writefile(VISITED_FILE, "{}")
+		return {}
+	end
+
+	local success, data = pcall(function()
+		return HttpService:JSONDecode(readfile(VISITED_FILE))
+	end)
+
+	data = success and data or {}
+
+	local count = 0
+	for _ in pairs(data) do
+		count += 1
+	end
+
+	if count >= MAX_VISITED_SERVERS then
+		data = {}
+		writefile(VISITED_FILE, "{}")
+		print("[ServerHop] Visited server list reset (" .. count .. " servers)")
+	end
+
+	return data
+end
+
+local function saveVisitedServers(visited)
+	writefile(VISITED_FILE, HttpService:JSONEncode(visited))
+end
+
+serverHop = function()
+	local visited = loadVisitedServers()
+
+	if not visited[game.JobId] then
+		visited[game.JobId] = true
+		saveVisitedServers(visited)
+	end
+
+	local cursor = ""
+
+	while true do
+		local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=100%s")
+			:format(
+				game.PlaceId,
+				cursor ~= "" and "&cursor=" .. cursor or ""
+			)
+
+        local success, data = pcall(function()
+        	return HttpService:JSONDecode(game:HttpGet(url))
+        end)
+        
+        if not success then
+        	task.wait(1)
+        	continue
+        end
+        if not data or not data.data then
+        	task.wait(1)
+        	continue
+        end
+
+		for _, server in ipairs(data.data) do
+			if server.id ~= game.JobId
+				and not visited[server.id]
+				and server.playing <= server.maxPlayers - 2 then
+
+				visited[server.id] = true
+				saveVisitedServers(visited)
+
+				local success = pcall(function()
+					TeleportService:TeleportToPlaceInstance(
+						game.PlaceId,
+						server.id,
+						player
+					)
+				end)
+
+				if success then
+					return
+				end
+
+				visited[server.id] = nil
+				saveVisitedServers(visited)
+			end
+		end
+
+		if data.nextPageCursor then
+			cursor = data.nextPageCursor
+		else
+		    break
+		end
+	end
+
+	warn("No unvisited servers found.")
+end
+
+TeleportService.TeleportInitFailed:Connect(function()
+	task.wait(1)
+	serverHop()
+end)
+
+while true do
+    local admiral = findAdmiral()
+        
+    if admiral then
+    	repeat
+    		fireModel(admiral)
+    		task.wait(12)
+    		tpToAvailableNuke()
+    		task.wait(.7)
+    		DropRE:FireServer(extractedFloorCFrame + Vector3.new(0, 0, 100))
+    		admiral = findAdmiral()
+    		task.wait(1.3)
+    	until not admiral
+    else
+        serverHop()
+        break
+    end
+end
